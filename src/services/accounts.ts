@@ -83,6 +83,11 @@ export class AccountService {
     });
   }
 
+  async list(limit = 500): Promise<Account[]> {
+    const { rows } = await this.db.query<Account>('SELECT * FROM accounts ORDER BY created_at DESC LIMIT $1', [limit]);
+    return rows;
+  }
+
   async get(id: string): Promise<Account> {
     const { rows } = await this.db.query<Account>('SELECT * FROM accounts WHERE id = $1', [id]);
     if (!rows[0]) throw new ApiError(404, 'ACCOUNT_NOT_FOUND', 'Cuenta no encontrada');

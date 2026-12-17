@@ -17,6 +17,15 @@ Plataforma para que empresas envíen SMS por API, con reglas de cumplimiento col
 - **Webhooks firmados** (HMAC-SHA256) para avisar al cliente cuando un mensaje se entrega o falla.
 - **Cola con prioridad** (RabbitMQ): los OTP pasan antes que las campañas.
 - **Simulador SMPP** para probar todo sin un proveedor real. Los números que terminan en `0000` simulan un fallo de entrega.
+- **Portal web** para clientes: carga de Excel o CSV, campañas con vista previa y costo estimado, seguimiento en vivo, reportes por día, mensajes, plantillas, lista de exclusión, saldo y webhook. Incluye un panel de **administración** para SIMLAT (cuentas, recargas, remitentes y aprobación de plantillas) en `/administracion`.
+
+## Campañas desde Excel
+
+1. El cliente sube un `.xlsx` o `.csv` (con coma o punto y coma) de hasta 100.000 filas. La primera fila son los encabezados.
+2. El portal sugiere la columna del celular y asocia las variables de la plantilla con columnas del mismo nombre.
+3. La vista previa muestra los primeros mensajes, los números inválidos, los SMS a cobrar y el costo estimado.
+4. Al confirmar, la campaña se procesa en segundo plano con las mismas reglas de la API. Las filas rechazadas quedan registradas con su motivo, y si el saldo se acaba la campaña se detiene.
+5. Si el servidor se reinicia, la campaña continúa donde quedó, sin duplicar envíos ni cobros.
 
 ## Arquitectura
 
@@ -45,7 +54,15 @@ cp .env.example .env        # cambia ADMIN_TOKEN
 docker compose up --build
 ```
 
-Esto levanta PostgreSQL, RabbitMQ, el simulador SMPP, la API en `http://localhost:3000` y el worker.
+Esto levanta PostgreSQL, RabbitMQ, el simulador SMPP, la API y el portal en `http://localhost:3000`, y el worker.
+
+Para una demostración rápida sin Docker ni RabbitMQ (solo PostgreSQL), todo en un proceso:
+
+```bash
+npm install && npm run build:web
+DATABASE_URL=postgres://... ADMIN_TOKEN=demo npm run dev:all
+# Portal: http://localhost:3000 · Administración: http://localhost:3000/administracion
+```
 
 Sin Docker (Node 22, PostgreSQL y RabbitMQ instalados):
 
@@ -98,6 +115,10 @@ curl -s $API/v1/sms/<MESSAGE_ID> -H "authorization: Bearer <LLAVE>"
 | `GET /v1/senders` | Remitentes aprobados |
 | `GET/POST/DELETE /v1/opt-outs` | Lista de exclusión |
 | `GET /v1/account`, `GET /v1/account/ledger` | Saldo y movimientos |
+| `POST /v1/campaigns/uploads` | Subir Excel/CSV (multipart, campo `file`) |
+| `POST /v1/campaigns/preview`, `POST /v1/campaigns` | Revisar y lanzar una campaña |
+| `GET /v1/campaigns/:id`, `/errors`, `/export.csv`, `POST /stop` | Seguimiento de la campaña |
+| `GET /v1/reports/daily`, `GET /v1/reports/messages.csv` | Reporte por día y exportación |
 | `PUT /v1/account/webhook` | URL del webhook; devuelve el secreto de firma |
 | `/admin/...` | Alta de cuentas, recargas, remitentes, aprobación de plantillas, suspensión |
 
@@ -124,9 +145,9 @@ La prueba de integración levanta el simulador SMPP y recorre el flujo completo:
 
 ## Pendiente para próximas versiones
 
-- Portal web para clientes (campañas con carga de Excel, reportes) y para SIMLAT (aprobaciones).
+- Usuarios con correo y contraseña en el portal (hoy se ingresa con la llave de API).
 - Varios proveedores SMPP con enrutamiento por costo y respaldo.
 - Integración con el validador centralizado de la CRC cuando entre en operación.
-- Límite de velocidad compartido en Redis para correr varias copias de la API.
+- Límite de velocidad compartido en Redis y bloqueo de campañas para correr varias copias de la API (hoy: una sola copia).
 - Webhooks con cola de reintentos persistente.
 - Fases 2 y 3: WhatsApp e IVR.
