@@ -1,45 +1,24 @@
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import pg from 'pg';
-import { buildApp } from '../../src/api/app.js';
-import { createPool, type Db } from '../../src/db.js';
+import type { Db } from '../../src/db.js';
 import { signPayload } from '../../src/lib/crypto.js';
-import { migrate } from '../../src/migrate.js';
 import { MemoryQueue } from '../../src/queue/index.js';
-import { AccountService } from '../../src/services/accounts.js';
 import { MessageService } from '../../src/services/messages.js';
-import { createHttpNotifier, type StatusEvent } from '../../src/services/webhooks.js';
-import { SmppSimulator } from '../../src/simulator/smpp-simulator.js';
-import { SmppClient } from '../../src/worker/smpp-client.js';
-import { SmsWorker } from '../../src/worker/sms-worker.js';
+import type { StatusEvent } from '../../src/services/webhooks.js';
+import type { SmppSimulator } from '../../src/simulator/smpp-simulator.js';
+import { ADMIN, bog, createHarness, waitFor, type Harness } from './harness.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
-const ADMIN = 'admin-test-token';
-const bog = (iso: string) => new Date(`${iso}-05:00`);
-
-async function waitFor<T>(fn: () => Promise<T | undefined | null | false>, timeoutMs = 8000): Promise<T> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const v = await fn();
-    if (v) return v;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error('Tiempo de espera agotado');
-}
 
 describe.skipIf(!DB_URL)('flujo completo de SMS (API + cola + SMPP + DLR + webhooks)', () => {
+  let h: Harness;
   let db: Db;
   let app: FastifyInstance;
   let sim: SmppSimulator;
-  let smpp: SmppClient;
-  let worker: SmsWorker;
   let queue: MemoryQueue;
-  let hook: Server;
   let hookUrl: string;
-  const events: { body: StatusEvent; signature: string; raw: string }[] = [];
-  let clock = bog('2026-12-16T10:00:00'); // miércoles 10:00
+  let events: { body: StatusEvent; signature: string; raw: string }[];
+  let clockRef: { now: Date };
 
   let apiKey: string;
   let accountId: string;
@@ -48,39 +27,9 @@ describe.skipIf(!DB_URL)('flujo completo de SMS (API + cola + SMPP + DLR + webho
   const auth = () => ({ authorization: `Bearer ${apiKey}` });
 
   beforeAll(async () => {
-    // Base limpia
-    const url = new URL(DB_URL!);
-    const dbName = `simlat_it_${Date.now()}`;
-    const admin = new pg.Client({ connectionString: DB_URL });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE ${dbName}`);
-    await admin.end();
-    url.pathname = `/${dbName}`;
-    db = createPool(url.toString());
-    await migrate(db, () => {});
-
-    hook = createServer((req, res) => {
-      let raw = '';
-      req.on('data', (c) => (raw += c));
-      req.on('end', () => {
-        events.push({ body: JSON.parse(raw), signature: String(req.headers['x-simlat-signature']), raw });
-        res.end('ok');
-      });
-    });
-    await new Promise<void>((r) => hook.listen(0, '127.0.0.1', () => r()));
-    hookUrl = `http://127.0.0.1:${(hook.address() as AddressInfo).port}/hook`;
-    process.env.ALLOW_HTTP_WEBHOOKS = 'true';
-
-    sim = new SmppSimulator({ port: 0, systemId: 'sys', password: 'pwd', dlrDelayMs: 50 });
-    await sim.start();
-    smpp = new SmppClient({ host: '127.0.0.1', port: sim.port, systemId: 'sys', password: 'pwd', throughputPerSecond: 200 });
-    await smpp.start();
-
-    queue = new MemoryQueue();
-    const messages = new MessageService({ db, queue, notify: createHttpNotifier({ retries: 0 }), now: () => clock });
-    worker = new SmsWorker({ db, queue, messages, smpp, providerName: 'simulador', schedulerIntervalMs: 3_600_000, log: () => {} });
-    await worker.start(5);
-    app = await buildApp({ accounts: new AccountService(db, 30), messages, adminToken: ADMIN });
+    h = await createHarness(DB_URL!);
+    ({ db, app, sim, queue, events, hookUrl } = h);
+    clockRef = h.clock;
 
     // Alta de cliente, saldo, remitente y plantillas
     const created = await app.inject({
@@ -122,17 +71,7 @@ describe.skipIf(!DB_URL)('flujo completo de SMS (API + cola + SMPP + DLR + webho
   });
 
   afterAll(async () => {
-    await queue?.idle();
-    await waitFor(async () => {
-      const { rows } = await db.query(`SELECT count(*)::int AS n FROM messages WHERE status IN ('queued', 'sent')`);
-      return rows[0].n === 0;
-    }).catch(() => {});
-    worker?.stop();
-    await app?.close();
-    await smpp?.stop();
-    await sim?.stop();
-    await new Promise<void>((r) => (hook ? hook.close(() => r()) : r()));
-    await db?.end();
+    await h?.close();
   });
 
   const send = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/sms', headers: auth(), payload });
@@ -202,23 +141,23 @@ describe.skipIf(!DB_URL)('flujo completo de SMS (API + cola + SMPP + DLR + webho
   });
 
   it('marketing en domingo queda programado para el lunes 7:00 y sale cuando llega la hora', async () => {
-    clock = bog('2026-12-20T10:00:00'); // domingo
+    clockRef.now = bog('2026-12-20T10:00:00'); // domingo
     const res = await send({ to: '3001112233', templateId: templates.promo, variables: { nombre: 'Ana' }, sender: '89123' });
     expect(res.json()).toMatchObject({ status: 'scheduled', sendAt: bog('2026-12-21T07:00:00').toISOString() });
 
-    clock = bog('2026-12-21T07:00:30');
-    const svc = new MessageService({ db, queue, notify: async () => {}, now: () => clock });
+    clockRef.now = bog('2026-12-21T07:00:30');
+    const svc = new MessageService({ db, queue, notify: async () => {}, now: () => clockRef.now });
     expect(await svc.promoteScheduled()).toBe(1);
     await waitFor(async () => (await getMsg(res.json().id)).status === 'delivered');
-    clock = bog('2026-12-16T10:00:00');
+    clockRef.now = bog('2026-12-16T10:00:00');
   });
 
   it('con outsideHours=reject rechaza fuera de horario', async () => {
-    clock = bog('2026-12-16T21:00:00');
+    clockRef.now = bog('2026-12-16T21:00:00');
     const res = await send({ to: '3001112233', templateId: templates.promo, variables: { nombre: 'Ana' }, sender: '89123', outsideHours: 'reject' });
     expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe('OUTSIDE_CONTACT_HOURS');
-    clock = bog('2026-12-16T10:00:00');
+    clockRef.now = bog('2026-12-16T10:00:00');
   });
 
   it('cancelar un programado devuelve el saldo', async () => {

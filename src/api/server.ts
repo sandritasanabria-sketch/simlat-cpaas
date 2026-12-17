@@ -5,6 +5,10 @@ import { MemoryQueue, RabbitQueue, type Queue } from '../queue/index.js';
 import { AccountService } from '../services/accounts.js';
 import { MessageService } from '../services/messages.js';
 import { createHttpNotifier } from '../services/webhooks.js';
+import { CampaignService } from '../services/campaigns.js';
+import { ReportService } from '../services/reports.js';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 
 const config = loadConfig();
@@ -19,14 +23,23 @@ if (config.rabbitUrl) {
   queue = new MemoryQueue();
 }
 
+const accounts = new AccountService(db, config.defaultSmsPriceCop);
+const messages = new MessageService({ db, queue, notify: createHttpNotifier() });
+const campaigns = new CampaignService(db, accounts, messages);
+
 const app = await buildApp({
-  accounts: new AccountService(db, config.defaultSmsPriceCop),
-  messages: new MessageService({ db, queue, notify: createHttpNotifier() }),
+  accounts,
+  messages,
+  campaigns,
+  reports: new ReportService(db),
   adminToken: config.adminToken,
+  webDir: process.env.WEB_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist'),
   logger: true,
 });
 
 await app.listen({ port: config.port, host: '0.0.0.0' });
+const resumed = await campaigns.resumePending();
+if (resumed) console.log(`Campañas reanudadas: ${resumed}`);
 
 const shutdown = async () => {
   await app.close();

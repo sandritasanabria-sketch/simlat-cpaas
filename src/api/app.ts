@@ -1,5 +1,8 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import { existsSync } from 'node:fs';
 import { z, ZodError } from 'zod';
 import { ApiError } from '../errors.js';
 import { safeEqual } from '../lib/crypto.js';
@@ -7,6 +10,9 @@ import { analyzeSms } from '../lib/sms-encoding.js';
 import { CATEGORIES } from '../compliance/rules.js';
 import { AccountService, publicAccount, publicTemplate, type Account, type Template } from '../services/accounts.js';
 import { MessageService, publicMessage } from '../services/messages.js';
+import { CampaignService, publicCampaign } from '../services/campaigns.js';
+import { ReportService } from '../services/reports.js';
+import { parseSpreadsheet, SpreadsheetError } from '../lib/spreadsheet.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -17,7 +23,11 @@ declare module 'fastify' {
 export interface AppDeps {
   accounts: AccountService;
   messages: MessageService;
+  campaigns: CampaignService;
+  reports: ReportService;
   adminToken: string;
+  /** Carpeta con el portal web compilado (web/dist). */
+  webDir?: string;
   logger?: boolean;
   rateLimitPerMinute?: number;
 }
@@ -60,7 +70,9 @@ function account(req: FastifyRequest): Account {
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 10 * 1024 * 1024 });
-  const { accounts, messages } = deps;
+  const { accounts, messages, campaigns, reports } = deps;
+
+  await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 
   await app.register(rateLimit, {
     max: deps.rateLimitPerMinute ?? 1200,
@@ -72,6 +84,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ApiError) {
       return reply.status(err.statusCode).send({ error: { code: err.code, message: err.message } });
+    }
+    if (err instanceof SpreadsheetError) {
+      return reply.status(400).send({ error: { code: 'INVALID_FILE', message: err.message } });
     }
     if (err instanceof ZodError) {
       return reply.status(400).send({ error: { code: 'VALIDATION_ERROR', message: 'Datos inválidos', details: err.issues } });
@@ -198,6 +213,82 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return publicMessage(await messages.cancel(account(req).id, id));
     });
 
+    // ----- Campañas -----
+    v1.post('/campaigns/uploads', async (req, reply) => {
+      const file = await req.file();
+      if (!file) throw new ApiError(400, 'INVALID_FILE', 'Adjunta un archivo .xlsx o .csv');
+      const buffer = await file.toBuffer();
+      const sheet = await parseSpreadsheet(file.filename, buffer);
+      return reply.status(201).send(await campaigns.saveUpload(account(req).id, file.filename, sheet));
+    });
+
+    const campaignInput = z.object({
+      uploadId: z.uuid(),
+      templateId: z.uuid(),
+      sender: z.string().min(3).max(11),
+      phoneColumn: z.string().min(1),
+      variableMap: z.record(z.string(), z.string()).default({}),
+      scheduleAt: z.iso.datetime({ offset: true }).optional(),
+      outsideHours: z.enum(['defer', 'reject']).optional(),
+      transliterate: z.boolean().optional(),
+    });
+
+    v1.post('/campaigns/preview', async (req) => {
+      const body = campaignInput.parse(req.body);
+      return campaigns.preview(account(req), { ...body, scheduleAt: body.scheduleAt ? new Date(body.scheduleAt) : undefined });
+    });
+
+    v1.post('/campaigns', async (req, reply) => {
+      const body = campaignInput.extend({ name: z.string().min(1).max(200) }).parse(req.body);
+      const c = await campaigns.create(account(req), { ...body, scheduleAt: body.scheduleAt ? new Date(body.scheduleAt) : undefined });
+      return reply.status(201).send(publicCampaign(c));
+    });
+
+    v1.get('/campaigns', async (req) => ({ items: (await campaigns.list(account(req).id)).map(publicCampaign) }));
+
+    v1.get('/campaigns/:id', async (req) => {
+      const { id } = idParam.parse(req.params);
+      const c = await campaigns.get(account(req).id, id);
+      return { ...publicCampaign(c), byStatus: await campaigns.statusBreakdown(id) };
+    });
+
+    v1.get('/campaigns/:id/errors', async (req) => {
+      const { id } = idParam.parse(req.params);
+      return { items: await campaigns.errors(account(req).id, id) };
+    });
+
+    v1.post('/campaigns/:id/stop', async (req) => {
+      const { id } = idParam.parse(req.params);
+      return publicCampaign(await campaigns.stop(account(req).id, id));
+    });
+
+    v1.get('/campaigns/:id/export.csv', async (req, reply) => {
+      const { id } = idParam.parse(req.params);
+      const c = await campaigns.get(account(req).id, id);
+      const csv = await reports.messagesCsv(account(req).id, { campaignId: c.id });
+      return reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header('content-disposition', `attachment; filename="campana-${c.id.slice(0, 8)}.csv"`)
+        .send(csv);
+    });
+
+    // ----- Reportes -----
+    const range = z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) });
+
+    v1.get('/reports/daily', async (req) => {
+      const q = range.parse(req.query);
+      return { items: await reports.daily(account(req).id, new Date(q.from), new Date(q.to)) };
+    });
+
+    v1.get('/reports/messages.csv', async (req, reply) => {
+      const q = range.parse(req.query);
+      const csv = await reports.messagesCsv(account(req).id, { from: new Date(q.from), to: new Date(q.to) });
+      return reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header('content-disposition', 'attachment; filename="mensajes.csv"')
+        .send(csv);
+    });
+
     v1.get('/opt-outs', async (req) => ({ items: await accounts.listOptOuts(account(req).id) }));
 
     v1.post('/opt-outs', async (req, reply) => {
@@ -232,6 +323,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       const { account: acc, apiKey } = await accounts.create(body);
       return reply.status(201).send({ account: publicAccount(acc), apiKey });
     });
+
+    admin.get('/accounts', async () => ({ items: (await accounts.list()).map(publicAccount) }));
 
     admin.get('/accounts/:id', async (req) => {
       const { id } = idParam.parse(req.params);
@@ -276,6 +369,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return publicTemplate(await accounts.reviewTemplate(id, 'rejected', body.reason));
     });
   }, { prefix: '/admin' });
+
+  // ---------- Portal web ----------
+  if (deps.webDir && existsSync(deps.webDir)) {
+    await app.register(fastifyStatic, { root: deps.webDir, wildcard: false });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method === 'GET' && !/^\/(v1|admin)(\/|\?|$)/.test(req.url)) {
+        return reply.sendFile('index.html');
+      }
+      return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Ruta no encontrada' } });
+    });
+  }
 
   return app;
 }

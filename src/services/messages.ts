@@ -19,6 +19,8 @@ export interface SendRequest {
   scheduleAt?: Date;
   outsideHours?: 'defer' | 'reject';
   transliterate?: boolean;
+  campaignId?: string;
+  campaignRow?: number;
 }
 
 export interface MessageRow {
@@ -40,6 +42,8 @@ export interface MessageRow {
   parts_delivered: number;
   error_code: string | null;
   error_detail: string | null;
+  campaign_id: string | null;
+  campaign_row: number | null;
   created_at: Date;
   sent_at: Date | null;
   done_at: Date | null;
@@ -61,6 +65,7 @@ export function publicMessage(m: MessageRow) {
     clientRef: m.client_ref,
     errorCode: m.error_code,
     errorDetail: m.error_detail,
+    campaignId: m.campaign_id,
     createdAt: m.created_at,
     sentAt: m.sent_at,
     doneAt: m.done_at,
@@ -141,10 +146,12 @@ export class MessageService {
       if (!charged.rowCount) throw new ApiError(402, 'INSUFFICIENT_BALANCE', 'Saldo insuficiente');
 
       const immediate = decision.at.getTime() <= now.getTime();
-      const { rows } = await c.query<MessageRow>(
+      const inserted = await c.query<MessageRow>(
         `INSERT INTO messages (account_id, template_id, sender, to_phone, body, category, encoding, segments,
-                               price_cop, status, send_at, send_day_bogota, client_ref)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+                               price_cop, status, send_at, send_day_bogota, client_ref, campaign_id, campaign_row)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (campaign_id, campaign_row) WHERE campaign_id IS NOT NULL DO NOTHING
+         RETURNING *`,
         [
           account.id,
           template.id,
@@ -159,9 +166,13 @@ export class MessageService {
           decision.at,
           bogotaDate(decision.at),
           req.clientRef ?? null,
+          req.campaignId ?? null,
+          req.campaignRow ?? null,
         ],
       );
-      const msg = rows[0]!;
+      const msg = inserted.rows[0];
+      // La fila de la campaña ya se había procesado (reanudación tras un reinicio): se revierte el cobro.
+      if (!msg) throw new ApiError(409, 'DUPLICATE_CAMPAIGN_ROW', 'Esta fila de la campaña ya fue procesada');
       await c.query(`INSERT INTO ledger (account_id, amount_cop, reason, message_id) VALUES ($1, $2, 'sms_charge', $3)`, [
         account.id,
         -price,

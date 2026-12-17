@@ -19,11 +19,17 @@
     "start:simulator": "node dist/simulator/run.js",
     "migrate:prod": "node dist/migrate.js",
     "test": "vitest run",
-    "test:unit": "vitest run test/unit"
+    "test:unit": "vitest run test/unit",
+    "dev:all": "tsx src/dev/all-in-one.ts",
+    "build:web": "npm --prefix web ci && npm --prefix web run build",
+    "dev:web": "npm --prefix web run dev"
   },
   "dependencies": {
+    "@fastify/multipart": "^10.1.10",
     "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
     "amqplib": "^2.4.4",
+    "exceljs": "^4.4.0",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",
     "smpp": "^0.6.0-rc.4",
