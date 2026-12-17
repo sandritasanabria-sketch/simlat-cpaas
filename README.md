@@ -137,6 +137,10 @@ npm test   # unitarias + integración (la integración necesita TEST_DATABASE_UR
 
 La prueba de integración levanta el simulador SMPP y recorre el flujo completo: envío, DLR, cobro, devolución, webhooks, mensajes largos, horarios, opt-out por SMS, límite de cobranza, envío masivo y falta de saldo.
 
+## Publicar en un servidor
+
+Ver [docs/DESPLIEGUE.md](docs/DESPLIEGUE.md): un solo servidor (AWS EC2 o cualquier VPS) con HTTPS automático y copias de seguridad diarias.
+
 ## Pasar a un proveedor real
 
 1. Pedir al agregador credenciales SMPP (host, puerto, system_id, contraseña) y el código corto asignado.

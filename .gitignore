@@ -3,3 +3,7 @@ dist/
 .env
 coverage/
 *.log
+
+# Despliegue
+deploy/.env
+deploy/backups/
