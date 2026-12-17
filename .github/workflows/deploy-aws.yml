@@ -1,0 +1,78 @@
+name: Desplegar en AWS
+
+# Se ejecuta a mano desde la pestaña Actions, solo desde main.
+# Requiere las variables del repositorio AWS_DEPLOY_ROLE_ARN y ECR_REPOSITORY
+# (salidas de Terraform). No usa llaves de AWS guardadas: autentica con OIDC.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: despliegue-aws
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  ECS_CLUSTER: ${{ vars.ECS_CLUSTER || 'simlat-prod' }}
+
+jobs:
+  desplegar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Construir y subir la imagen
+        id: imagen
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY || 'simlat-cpaas' }}:${{ github.sha }}
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Leer definiciones actuales
+        run: |
+          aws ecs describe-task-definition --task-definition "${ECS_CLUSTER}-api" --query taskDefinition > api.json
+          aws ecs describe-task-definition --task-definition "${ECS_CLUSTER}-worker" --query taskDefinition > worker.json
+
+      - id: api
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: api.json
+          container-name: api
+          image: ${{ steps.imagen.outputs.image }}
+
+      - id: worker
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: worker.json
+          container-name: worker
+          image: ${{ steps.imagen.outputs.image }}
+
+      - name: Desplegar la API
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.api.outputs.task-definition }}
+          service: api
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - name: Desplegar el worker
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.worker.outputs.task-definition }}
+          service: worker
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
