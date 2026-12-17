@@ -1,0 +1,11 @@
+# Copie este archivo como terraform.tfvars (está ignorado por git) y ajuste los valores.
+# No ponga contraseñas aquí: los secretos se crean en Secrets Manager.
+
+domain_name = "api.simlat.com.co"
+alert_email = "seguridad@simlat.com.co"
+
+monthly_budget_usd = 300
+
+smpp_host          = "smpp.agregador.example"
+smpp_port          = 2775
+smpp_provider_name = "agregador"

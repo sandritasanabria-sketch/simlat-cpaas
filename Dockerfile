@@ -21,6 +21,8 @@ COPY --from=build /app/dist ./dist
 COPY --from=web /web/dist ./web/dist
 COPY migrations ./migrations
 COPY package.json ./
+# Certificados de Amazon RDS para verificar TLS hacia la base (DB_SSL_CA_FILE).
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/rds-global-bundle.pem
 USER node
 EXPOSE 3000
 CMD ["node", "dist/api/server.js"]

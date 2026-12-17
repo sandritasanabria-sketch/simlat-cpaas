@@ -143,6 +143,12 @@ La prueba de integración levanta el simulador SMPP y recorre el flujo completo:
 2. Cambiar `SMPP_HOST`, `SMPP_PORT`, `SMPP_SYSTEM_ID`, `SMPP_PASSWORD`, `SMPP_PROVIDER_NAME` y `SMPP_TPS` en el `.env` del servidor.
 3. Registrar ese código corto como remitente de cada cuenta.
 
+## Producción en AWS e ISO 27001
+
+La infraestructura de producción está en `infra/aws/` (Terraform): red en tres capas, ECS Fargate, RDS PostgreSQL multizona, Amazon MQ, WAF, KMS, Secrets Manager, CloudTrail inalterable, GuardDuty, Security Hub y alertas. Guía paso a paso en [docs/seguridad/AWS-PRODUCCION.md](docs/seguridad/AWS-PRODUCCION.md) y relación con los controles del Anexo A en [docs/seguridad/MAPA-CONTROLES.md](docs/seguridad/MAPA-CONTROLES.md).
+
+La aplicación acepta, además de `DATABASE_URL` y `RABBITMQ_URL`, las piezas por separado (`DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL_CA_FILE`, `RABBITMQ_HOST`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`), que es como ECS las inyecta desde Secrets Manager.
+
 ## Pendiente para próximas versiones
 
 - Usuarios con correo y contraseña en el portal (hoy se ingresa con la llave de API).
