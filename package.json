@@ -1,0 +1,39 @@
+{
+  "name": "simlat-cpaas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma CPaaS de SIMLAT: MVP de SMS para Colombia (API, cumplimiento, saldo prepago y conector SMPP)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate": "tsx src/migrate.ts",
+    "dev:api": "tsx watch src/api/server.ts",
+    "dev:worker": "tsx watch src/worker/run.ts",
+    "dev:simulator": "tsx src/simulator/run.ts",
+    "start:api": "node dist/api/server.js",
+    "start:worker": "node dist/worker/run.js",
+    "start:simulator": "node dist/simulator/run.js",
+    "migrate:prod": "node dist/migrate.js",
+    "test": "vitest run",
+    "test:unit": "vitest run test/unit"
+  },
+  "dependencies": {
+    "@fastify/rate-limit": "^11.3.0",
+    "amqplib": "^2.4.4",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1",
+    "smpp": "^0.6.0-rc.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

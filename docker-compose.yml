@@ -1,0 +1,58 @@
+# Entorno local completo: base de datos, cola, simulador SMPP, API y worker.
+# Uso: cp .env.example .env && docker compose up --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: simlat
+      POSTGRES_PASSWORD: simlat
+      POSTGRES_DB: simlat
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simlat"]
+      interval: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 10
+
+  simulator:
+    build: .
+    command: ["node", "dist/simulator/run.js"]
+    environment:
+      SMPP_PORT: 2775
+      SMPP_SYSTEM_ID: ${SMPP_SYSTEM_ID:-simlat}
+      SMPP_PASSWORD: ${SMPP_PASSWORD:-simlat}
+    ports: ["2775:2775"]
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://simlat:simlat@postgres:5432/simlat
+      RABBITMQ_URL: amqp://rabbitmq
+    ports: ["3000:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["node", "dist/worker/run.js"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://simlat:simlat@postgres:5432/simlat
+      RABBITMQ_URL: amqp://rabbitmq
+      SMPP_HOST: ${SMPP_HOST:-simulator}
+    depends_on:
+      api: { condition: service_started }
+      simulator: { condition: service_started }
+
+volumes:
+  pgdata:
