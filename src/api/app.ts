@@ -69,7 +69,8 @@ function account(req: FastifyRequest): Account {
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 10 * 1024 * 1024 });
+  // Detrás de Caddy (u otro proxy) TRUST_PROXY=true para ver la IP real del cliente.
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 10 * 1024 * 1024, trustProxy: process.env.TRUST_PROXY === 'true' });
   const { accounts, messages, campaigns, reports } = deps;
 
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });

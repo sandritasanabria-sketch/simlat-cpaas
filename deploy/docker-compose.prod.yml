@@ -1,0 +1,105 @@
+# Producción en un solo servidor (piloto): base de datos, cola, API + portal, worker,
+# HTTPS automático con Caddy y copias de seguridad diarias de PostgreSQL.
+# Uso (desde la carpeta deploy/):  docker compose -f docker-compose.prod.yml up -d --build
+# Para enviar al simulador en vez de un proveedor real:  --profile simulador
+
+name: simlat
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://simlat:${POSTGRES_PASSWORD}@postgres:5432/simlat
+  RABBITMQ_URL: amqp://simlat:${RABBITMQ_PASSWORD}@rabbitmq:5672
+  ADMIN_TOKEN: ${ADMIN_TOKEN}
+  DEFAULT_SMS_PRICE_COP: ${DEFAULT_SMS_PRICE_COP:-30}
+  SMPP_HOST: ${SMPP_HOST:-simulator}
+  SMPP_PORT: ${SMPP_PORT:-2775}
+  SMPP_SYSTEM_ID: ${SMPP_SYSTEM_ID:-simlat}
+  SMPP_PASSWORD: ${SMPP_PASSWORD:-simlat}
+  SMPP_PROVIDER_NAME: ${SMPP_PROVIDER_NAME:-simulador}
+  SMPP_TPS: ${SMPP_TPS:-50}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: simlat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: simlat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simlat"]
+      interval: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: simlat
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Falta RABBITMQ_PASSWORD en .env}
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 20
+
+  api:
+    build: ..
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      PORT: 3000
+      TRUST_PROXY: "true"
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  worker:
+    build: ..
+    command: ["node", "dist/worker/run.js"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      api: { condition: service_started }
+
+  # Solo con --profile simulador: SMSC de pruebas (no envía a celulares reales).
+  simulator:
+    build: ..
+    profiles: ["simulador"]
+    command: ["node", "dist/simulator/run.js"]
+    restart: unless-stopped
+    environment:
+      SMPP_PORT: 2775
+      SMPP_SYSTEM_ID: ${SMPP_SYSTEM_ID:-simlat}
+      SMPP_PASSWORD: ${SMPP_PASSWORD:-simlat}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?Falta DOMAIN en .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [api]
+
+  # Copia de seguridad diaria de la base de datos; guarda las últimas 14 en ./backups.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+      - ./backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  rabbitdata:
+  caddydata:
